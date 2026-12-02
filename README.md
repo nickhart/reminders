@@ -25,8 +25,9 @@ a glance. A spreadsheet is easy to review, share and change; this tool turns it 
 - **Spreadsheet as the source of truth.** CSV needs nothing beyond Python; `.xlsx` needs `openpyxl`.
 - **Repeats written out in full.** `daily`, `weekdays`, `weekends`, `weekly`, `biweekly`, `monthly`, or days such as
   `mon,wed,fri` and `mon-fri` become individual dated reminders, so nothing depends on the Shortcut's repeat support.
-- **Only sends what's new.** A ledger remembers what was already sent. Reformatting a cell (`12/10/2026` →
-  `2026-12-10`, `7:30 AM` → `07:30`) doesn't count as a change; editing a value does.
+- **A week at a time, never twice.** Each run adds only the reminders due in the next 7 days, and a ledger
+  remembers every reminder already added. Run it daily or weekly, re-run it, or edit the sheet: the same reminder
+  (list, title and due time) is never added twice, and edits apply to every reminder not yet added.
 - **One command on macOS.** `--run-shortcut` writes the JSON and imports it with the bundled, signed Shortcut.
 - **Safe to re-run.** Running twice before the Shortcut imports adds to the pending file instead of replacing it.
 - **Strict validation.** Any bad row stops the run with a row-numbered error and writes nothing. Typos are errors,
@@ -44,17 +45,18 @@ a glance. A spreadsheet is easy to review, share and change; this tool turns it 
 ```bash
 git clone https://github.com/nickhart/reminders.git
 cd reminders
-python3 reminders_prep.py sample.csv --dry-run
+python3 reminders_prep.py sample.csv --dry-run --from 2026-12-01
 ```
 
-`--dry-run` prints what would be added and writes nothing:
+`--dry-run` prints what would be added and writes nothing. Normally the week starts today; `--from` picks a date so
+this example shows the sample's first week:
 
 ```text
 2026-12-02 07:30:00  [Sam] Pack backpack + water bottle
 2026-12-02 16:00:00  [Sam] Trumpet practice
 2026-12-03 07:30:00  [Sam] Pack backpack + water bottle
 ...
-23 reminder(s) would be added (0 row(s) already synced, 1 inactive).
+8 reminder(s) would be added for 2026-12-01 to 2026-12-08 (0 already added, 15 later, 1 inactive row(s)).
 ```
 
 Drop `--dry-run` to write `reminders.json`. Once the Shortcut is installed (see
@@ -132,8 +134,8 @@ committed.
 ## Usage
 
 ```text
-python3 reminders_prep.py INPUT [-o OUTPUT] [--default-list NAME] [--default-time TIME] [--all] [--dry-run]
-                          [--run-shortcut [NAME]]
+python3 reminders_prep.py INPUT [-o OUTPUT] [--default-list NAME] [--default-time TIME]
+                          [--days N|all] [--from DATE] [--all] [--dry-run] [--run-shortcut [NAME]]
 ```
 
 | Option                 | Default                       | Description                                         |
@@ -142,18 +144,24 @@ python3 reminders_prep.py INPUT [-o OUTPUT] [--default-list NAME] [--default-tim
 | `-o`, `--output`       | `reminders.json` beside INPUT | Where to write the JSON. The ledger goes beside it. |
 | `--default-list`       | `Reminders`                   | List for rows with a blank `list`.                  |
 | `--default-time`       | `08:00`                       | Time for rows with a blank `time`.                  |
-| `--all`                |                               | Ignore the ledger and send every active row again.  |
+| `--days N\|all`        | `7`                           | Add reminders due from now through N days from today. `all` means every date in the sheet. |
+| `--from DATE`          | now                           | Start the window at the beginning of DATE instead, e.g. to plan next week on Friday. |
+| `--all`                |                               | Ignore the ledger: add every reminder in the window, even ones already added. |
 | `--dry-run`            |                               | Print what would be added; write nothing.           |
 | `--run-shortcut [NAME]`| `Add Reminders from JSON`     | After writing, import the JSON with the Shortcut, then delete it. macOS only. |
 
 The exit status is `0` on success and `1` if any row has an error or the Shortcut fails. If the Shortcut fails,
 `reminders.json` is left in place; fix the problem and run again with `--run-shortcut` to import it.
 
-A typical setup keeps the spreadsheet and the JSON in iCloud Drive so any Mac in the family can run the Shortcut:
+A typical setup keeps the spreadsheet in iCloud Drive and runs this once a week (or every day; nothing is added
+twice):
 
 ```bash
-python3 reminders_prep.py ~/Library/Mobile\ Documents/com~apple~CloudDocs/Reminders/reminders.xlsx
+python3 reminders_prep.py ~/Library/Mobile\ Documents/com~apple~CloudDocs/Reminders/reminders.xlsx --run-shortcut
 ```
+
+Run it from one Mac. The ledger lives beside the spreadsheet, so a second Mac using its own copy of the files
+wouldn't know what the first one added.
 
 ## How syncing works
 
@@ -161,18 +169,17 @@ python3 reminders_prep.py ~/Library/Mobile\ Documents/com~apple~CloudDocs/Remind
 
 - **`reminders.json`** holds the reminders waiting to be imported. Once they're imported the file is deleted (by
   `--run-shortcut`, or by the Shortcut itself when you run it from the Shortcuts app).
-  If the file is still there on the next run, new reminders are added to it instead of replacing it, and exact
-  duplicates are dropped.
-- **`reminders.ledger.json`** records a fingerprint of every row already sent. Rows whose fingerprint is in the ledger
-  are skipped. The fingerprint is taken from parsed values, so reformatting a cell doesn't re-send a row, but changing
-  `--default-list` or `--default-time` re-sends rows that rely on them.
+  If the file is still there on the next run, new reminders are added to it instead of replacing it.
+- **`reminders.ledger.json`** records every reminder already added, by list, title and due time. Those are skipped
+  on later runs, so overlapping windows, re-runs and edits to notes, priority, flag or link never add a copy.
+  Entries more than a month in the past are dropped.
 
-Things the tool does **not** do:
+Every run still validates the whole sheet, so a bad row far in the future is caught now.
 
-- **Edits and deletions aren't synced.** Changing a row that was already sent adds the new version; it doesn't change
-  or remove the old reminder. Tidy those up in Reminders by hand, or clear the list and run with `--all`.
-- **Changing a repeating row re-sends all of its dates,** including ones already imported.
-- **If you edit a row before importing,** both versions will be in `reminders.json`. Delete the old one from the file.
+The tool only **adds** reminders. Editing the sheet changes the reminders it hasn't added yet; ones already in
+Reminders stay as they are, so change or delete those by hand. For example, if piano moves from Tuesday to Monday
+from 22 February, end the old row on 21 February, add a new row from the 22nd, and delete any Tuesday piano
+reminders already added for after the change.
 
 ### JSON format
 
@@ -287,7 +294,9 @@ pyproject.toml, uv.lock   project metadata and pinned dev dependencies
 - [ ] Confirm alerts on other people's devices through a shared list
 - [ ] Easier for non-technical users: drag a file onto the Shortcut (Dock or Finder Quick Action), or a default
       file location so it doesn't ask each time
-- [ ] Watch mode or a launchd job that re-runs when the spreadsheet changes
+- [x] Add a week at a time, without ever adding the same reminder twice
+- [ ] A launchd job that runs it every day or week
+- [ ] Check for an existing reminder in the Shortcut itself, so duplicates are avoided even across Macs
 - [ ] Skip school holidays from a `skip_dates` file when expanding repeats
 - [ ] A Swift/EventKit writer that creates reminders directly, without the Shortcut
 

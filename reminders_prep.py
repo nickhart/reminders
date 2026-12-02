@@ -18,10 +18,15 @@ Columns (case-insensitive; only `title` and `date` are required):
   flagged   yes/no
   url       optional link
 
+Each run adds only reminders due in the next week (--days, default 7), and a ledger beside the output
+remembers every reminder already sent, so running it again (daily, weekly, after editing the sheet) never adds
+the same reminder twice. Reminders already added are never changed or removed; edit those in Reminders.
+
 Usage:
-  python3 reminders_prep.py reminders.xlsx                 # writes reminders.json, new rows only
+  python3 reminders_prep.py reminders.xlsx                 # writes reminders.json: next 7 days, new ones only
   python3 reminders_prep.py reminders.csv --dry-run        # preview, write nothing
-  python3 reminders_prep.py reminders.xlsx --all           # ignore the ledger, emit everything
+  python3 reminders_prep.py reminders.xlsx --from 2027-01-11   # plan the week starting 11 January
+  python3 reminders_prep.py reminders.xlsx --days all      # every date in the sheet, not just next week
   python3 reminders_prep.py reminders.xlsx -o ~/Library/Mobile\\ Documents/com~apple~CloudDocs/Reminders/reminders.json
   python3 reminders_prep.py reminders.xlsx --run-shortcut  # write, then import with the Shortcut (macOS)
 
@@ -213,87 +218,102 @@ def occurrences(start: dt.date, until, kind: str, weekdays: set):
     return out
 
 
-def row_hash(list_name, title, start, t, kind, weekdays, until, notes, prio, flagged, url) -> str:
-    """Fingerprint of a row's parsed values, so reformatting a cell (12/10/2026 -> 2026-12-10,
-    7:30 -> 07:30, mon/wed -> Mon, Wed) doesn't make an already-synced row look new."""
-    key = {
-        "v": 2,
-        "list": list_name,
-        "title": title,
-        "date": start.isoformat(),
-        "time": t.strftime("%H:%M"),
-        "repeat": [kind, sorted(weekdays)],
-        "until": until.isoformat() if until and kind != "none" else "",  # until is ignored for one-offs
-        "notes": notes,
-        "priority": prio,
-        "flagged": flagged,
-        "url": url,
-    }
-    blob = json.dumps(key, sort_keys=True, ensure_ascii=False)
+LEDGER_KEEP_DAYS = 31  # forget sent reminders this long before the window, so the ledger stays small
+
+
+def reminder_key(item) -> str:
+    """What makes two reminders the same one: list, title and due time. Notes, priority, flag and link
+    don't count, so changing those in the sheet never adds a second copy of a reminder."""
+    blob = json.dumps([item["list"], item["title"], item["due"]], ensure_ascii=False)
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
-def legacy_row_hash(r) -> str:
-    """The pre-v2 fingerprint of the raw cell text. Only used to recognise rows in older ledgers."""
-    keys = ["list", "title", "date", "time", "repeat", "until", "notes", "priority", "flagged", "url"]
-    blob = "|".join(s(r.get(k)) for k in keys)
-    return hashlib.sha1(blob.encode()).hexdigest()[:16]
+def load_ledger(path: Path) -> dict:
+    """{reminder_key: due} for every reminder already sent."""
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        sys.exit(f"Can't read {path} ({e}); nothing written. Fix or remove it and re-run.")
+    if isinstance(data, list):
+        sys.exit(f"{path} is from an older version that tracked rows, not reminders. Delete it to start a new "
+                 "one; reminders already in the Reminders app may then be added again, so check for duplicates.")
+    if not isinstance(data, dict) or not isinstance(data.get("sent"), dict):
+        sys.exit(f"{path} isn't a reminders ledger; nothing written. Fix or remove it and re-run.")
+    return data["sent"]
 
 
-def build(rows, args):
+def window(days, from_date, now):
+    """The [start, end) span to add reminders for; either end may be None (no limit).
+
+    By default it's today (from now, so nothing already in the past) through `days` days from today.
+    --from moves the start to the beginning of that date. --days all removes the end, and with no --from
+    the start too, so every date in the sheet counts."""
+    if from_date:
+        try:
+            start = dt.datetime.combine(parse_date(from_date), dt.time())
+        except RowError as e:
+            sys.exit(f"--from: {e}")
+    elif days is None:
+        start = None
+    else:
+        start = now.replace(second=0, microsecond=0)
+    end = None if days is None else dt.datetime.combine(start.date() + dt.timedelta(days=days + 1), dt.time())
+    return start, end
+
+
+def build(rows, args, start, end, sent):
+    """Validate every row and return the reminders to add: those inside [start, end) not already sent."""
     default_time = parse_time(args.default_time, dt.time(8, 0))
-    items, errors, skipped_done, skipped_off = [], [], 0, 0
-    ledger_path = Path(args.output).with_suffix(".ledger.json")
-    ledger = set()
-    if not args.all and ledger_path.exists():
-        ledger = set(json.loads(ledger_path.read_text()))
-    new_hashes = set()
-
+    items, errors, already, later, inactive = [], [], 0, 0, 0
+    seen = set()
     for r in rows:
         if not s(r.get("title")) and not s(r.get("date")):
             continue  # blank line
         if s(r.get("active")).lower() in FALSY:
-            skipped_off += 1
+            inactive += 1
             continue
         try:
             if not s(r.get("title")):
                 raise RowError("missing title")
-            start = parse_date(r.get("date"))
+            first = parse_date(r.get("date"))
             t = parse_time(r.get("time"), default_time)
             kind, wd = parse_repeat(r.get("repeat"))
             until = parse_date(r["until"]) if s(r.get("until")) else None
             prio = PRIORITIES.get(s(r.get("priority")).lower())
             if prio is None:
                 raise RowError(f"unknown priority {r.get('priority')!r}")
-            dates = occurrences(start, until, kind, wd)
+            dates = occurrences(first, until, kind, wd)  # validates the whole row, not just this week
         except RowError as e:
             errors.append(f"row {r['_row']}: {e}")
             continue
-        list_name = s(r.get("list")) or args.default_list
-        title, notes, url = s(r.get("title")), s(r.get("notes")), s(r.get("url"))
-        flagged = s(r.get("flagged")).lower() in TRUTHY
-        h = row_hash(list_name, title, start, t, kind, wd, until, notes, prio, flagged, url)
-        if h in ledger:
-            skipped_done += 1
-            continue
-        if legacy_row_hash(r) in ledger:
-            # Synced under the old fingerprint: record the new one so it stays synced after a reformat.
-            new_hashes.add(h)
-            skipped_done += 1
-            continue
-        new_hashes.add(h)
         for d in dates:
-            items.append({
-                "list": list_name,
-                "title": title,
-                "due": dt.datetime.combine(d, t).strftime("%Y-%m-%dT%H:%M:%S"),
-                "notes": notes,
+            due = dt.datetime.combine(d, t)
+            if start and due < start:
+                continue
+            if end and due >= end:
+                later += 1
+                continue
+            item = {
+                "list": s(r.get("list")) or args.default_list,
+                "title": s(r.get("title")),
+                "due": due.strftime("%Y-%m-%dT%H:%M:%S"),
+                "notes": s(r.get("notes")),
                 "priority": prio,
-                "flagged": flagged,
-                "url": url,
-            })
+                "flagged": s(r.get("flagged")).lower() in TRUTHY,
+                "url": s(r.get("url")),
+            }
+            key = reminder_key(item)
+            if key in seen:
+                continue  # two rows describe the same reminder
+            seen.add(key)
+            if key in sent and not args.all:
+                already += 1
+                continue
+            items.append(item)
     items.sort(key=sort_key)
-    return items, errors, skipped_done, skipped_off, ledger_path, ledger | new_hashes
+    return items, errors, {"already": already, "later": later, "inactive": inactive}
 
 
 def sort_key(i):
@@ -314,10 +334,10 @@ def load_pending(path: Path):
 
 
 def merge(pending, new):
-    """Pending items first, then new ones; drop exact duplicates."""
+    """Pending items first, then new ones; drop any that are the same reminder (list, title, due)."""
     seen, out = set(), []
     for i in pending + new:
-        k = tuple(json.dumps(i.get(key)) for key in SCHEMA_KEYS)
+        k = reminder_key({key: i.get(key) for key in ("list", "title", "due")})
         if k not in seen:
             seen.add(k)
             out.append(i)
@@ -331,21 +351,50 @@ def write_atomic(path: Path, text: str):
     tmp.replace(path)
 
 
+def parse_days(v: str):
+    if v.strip().lower() == "all":
+        return None
+    try:
+        n = int(v)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError("use a whole number of days (1 or more) or 'all'")
+    return n
+
+
+def describe(start, end) -> str:
+    if start and end:
+        return f"{start:%Y-%m-%d} to {end - dt.timedelta(days=1):%Y-%m-%d}"
+    if start:
+        return f"{start:%Y-%m-%d} onward"
+    return "all dates"
+
+
 def main():
     ap = argparse.ArgumentParser(description="Spreadsheet -> JSON for the Add Reminders shortcut")
     ap.add_argument("input", type=Path)
     ap.add_argument("-o", "--output", default=None, help="output JSON (default: reminders.json next to input)")
     ap.add_argument("--default-list", default="Reminders")
     ap.add_argument("--default-time", default="08:00")
-    ap.add_argument("--all", action="store_true", help="ignore the ledger and emit every active row")
+    ap.add_argument("--days", type=parse_days, default=7, metavar="N|all",
+                    help="add reminders due from now through N days from today (default 7); 'all' for every date")
+    ap.add_argument("--from", dest="from_date", metavar="DATE",
+                    help="start the window at the beginning of DATE instead of now (e.g. to plan next week)")
+    ap.add_argument("--all", action="store_true",
+                    help="ignore the ledger: add every reminder in the window, even ones already added")
     ap.add_argument("--dry-run", action="store_true", help="print a preview; write nothing")
     ap.add_argument("--run-shortcut", nargs="?", const=SHORTCUT_NAME, metavar="NAME",
                     help=f"after writing, import the JSON with the Shortcut (default {SHORTCUT_NAME!r}) and delete it")
     args = ap.parse_args()
     args.output = args.output or str(args.input.with_name("reminders.json"))
+    out_path = Path(args.output)
+    ledger_path = out_path.with_suffix(".ledger.json")
 
+    start, end = window(args.days, args.from_date, dt.datetime.now())
     rows = read_rows(args.input)
-    items, errors, done, off, ledger_path, new_ledger = build(rows, args)
+    sent = load_ledger(ledger_path)
+    items, errors, counts = build(rows, args, start, end, sent)
 
     for e in errors:
         print("ERROR", e, file=sys.stderr)
@@ -354,34 +403,39 @@ def main():
         sys.exit(1)
 
     # An existing reminders.json means the Shortcut hasn't imported it yet (it deletes the file when done).
-    # Its rows are already in the ledger, so merge into it rather than replace it, or they'd be lost.
-    out_path = Path(args.output)
+    # Its reminders are already in the ledger, so merge into it rather than replace it, or they'd be lost.
     pending = load_pending(out_path)
     merged = merge(pending, items)
     added = len(merged) - len(pending)
-    waiting = f"; {len(pending)} still waiting in {out_path.name} for the Shortcut" if pending else ""
+    span = describe(start, end)
+    detail = f"{counts['already']} already added, {counts['later']} later, {counts['inactive']} inactive row(s)"
+    if pending:
+        detail += f"; {len(pending)} still waiting in {out_path.name} for the Shortcut"
 
     if args.dry_run:
         for i in items:
             flag = " !" if i["flagged"] else ""
             print(f'{i["due"].replace("T", " ")}  [{i["list"]}] {i["title"]}{flag}')
-        print(f"\n{added} reminder(s) would be added ({done} row(s) already synced, {off} inactive{waiting}).")
+        print(f"\n{added} reminder(s) would be added for {span} ({detail}).")
         return
+
+    # Remember what's sent, and forget reminders long past so the ledger doesn't grow forever.
+    new_sent = dict(sent)
+    new_sent.update({reminder_key(i): i["due"] for i in items})
+    if start:
+        cutoff = (start - dt.timedelta(days=LEDGER_KEEP_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
+        new_sent = {k: due for k, due in new_sent.items() if due >= cutoff}
 
     if not items:
         # Leave any pending JSON alone so a stray re-run can't wipe reminders the Shortcut hasn't imported yet.
-        print(f"Nothing new ({done} row(s) already synced, {off} inactive{waiting}); {args.output} left untouched.")
-        print("Use --all to re-emit everything.")
-        # Still save fingerprints upgraded from an old-format ledger, so a later reformat isn't re-sent.
-        old = set(json.loads(ledger_path.read_text())) if ledger_path.exists() else set()
-        if not new_ledger <= old:
-            write_atomic(ledger_path, json.dumps(sorted(old | new_ledger)) + "\n")
+        print(f"Nothing new to add for {span} ({detail}); {args.output} left untouched.")
     else:
-        # JSON before ledger: if the ledger write fails, rows are re-emitted next run (and de-duplicated
-        # against the pending file) instead of being marked synced without ever reaching the Shortcut.
+        # JSON before ledger: if the ledger write fails, reminders are offered again next run (and
+        # de-duplicated against the pending file) instead of being marked sent without reaching the Shortcut.
         write_atomic(out_path, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
-        write_atomic(ledger_path, json.dumps(sorted(new_ledger)) + "\n")
-        print(f"Added {added} reminder(s) to {args.output} ({done} row(s) already synced, {off} inactive{waiting}).")
+        print(f"Added {added} reminder(s) for {span} to {args.output} ({detail}).")
+    if new_sent != sent:
+        write_atomic(ledger_path, json.dumps({"version": 3, "sent": new_sent}, indent=1, sort_keys=True) + "\n")
 
     if args.run_shortcut:
         run_shortcut(args.run_shortcut, out_path)

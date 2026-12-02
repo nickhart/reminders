@@ -41,9 +41,15 @@ def sheet(tmp_path):
 
 @pytest.fixture
 def run(monkeypatch, capsys):
-    """run(*argv) runs main() and returns (exit_code, stdout, stderr)."""
+    """run(*argv) runs main() and returns (exit_code, stdout, stderr).
+
+    Unless a test sets the window itself (--days / --from), it runs with --days all, so results don't depend on
+    today's date. The window has its own tests below, which always pin --from."""
     def _run(*argv):
-        monkeypatch.setattr(sys, "argv", ["reminders_prep.py", *map(str, argv)])
+        argv = [str(a) for a in argv]
+        if "--days" not in argv and "--from" not in argv:
+            argv += ["--days", "all"]
+        monkeypatch.setattr(sys, "argv", ["reminders_prep.py", *argv])
         code = 0
         try:
             m.main()
@@ -407,7 +413,7 @@ def test_rerun_after_import_sends_nothing(sheet, run):
     import_and_delete(src)
     code, out, _ = run(src)
     assert code == 0
-    assert "Nothing new (1 row(s) already synced" in out
+    assert "Nothing new to add for all dates (1 already added" in out
     assert not output(src).exists()
 
 
@@ -485,18 +491,35 @@ def test_until_on_a_one_off_does_not_resend(sheet, run):
     ("date", "2026-12-03"),
     ("time", "07:45"),
     ("list", "Sam"),
-    ("notes", "both sides"),
-    ("priority", "high"),
-    ("flagged", "yes"),
-    ("url", "https://example.com"),
 ])
-def test_real_edits_are_sent(sheet, run, field, after):
+def test_a_different_list_title_or_due_time_is_a_new_reminder(sheet, run, field, after):
     src = sheet([row()])
     run(src)
     import_and_delete(src)
     sheet([row(**{field: after})])
     code, out, _ = run(src)
     assert "Added 1 reminder(s)" in out, out
+
+
+@pytest.mark.parametrize("field, after", [
+    ("notes", "both sides"),
+    ("priority", "high"),
+    ("flagged", "yes"),
+    ("url", "https://example.com"),
+])
+def test_changing_details_never_adds_a_duplicate(sheet, run, field, after):
+    """Same list, title and due time = the same reminder, so a tweak to its details adds nothing."""
+    src = sheet([row()])
+    run(src)
+    import_and_delete(src)
+    sheet([row(**{field: after})])
+    assert "Nothing new" in run(src)[1]
+
+
+def test_two_rows_for_the_same_reminder_add_it_once(sheet, run):
+    src = sheet([row(notes="one"), row(notes="two"), row(repeat="daily", until="2026-12-03")])
+    run(src)
+    assert [i["due"] for i in load(output(src))] == ["2026-12-02T07:30:00", "2026-12-03T07:30:00"]
 
 
 def test_changing_default_time_resends_only_rows_that_use_it(sheet, run):
@@ -507,23 +530,126 @@ def test_changing_default_time_resends_only_rows_that_use_it(sheet, run):
     assert [(i["title"], i["due"]) for i in load(output(src))] == [("Uses default", "2026-12-02T07:00:00")]
 
 
-def test_old_format_ledger_is_recognised_and_upgraded(sheet, run):
-    rows = [row(title="A", date="12/2/2026"), row(title="B", repeat="mon/wed", until="2026-12-16")]
-    src = sheet(rows)
-    legacy = sorted(m.legacy_row_hash(r) for r in m.read_rows(src))
-    ledger(src).write_text(json.dumps(legacy))
+def test_ledger_records_each_reminder_sent(sheet, run):
+    src = sheet([row(repeat="daily", until="2026-12-04")])
+    run(src)
+    data = load(ledger(src))
+    assert data["version"] == 3
+    assert sorted(data["sent"].values()) == ["2026-12-02T07:30:00", "2026-12-03T07:30:00", "2026-12-04T07:30:00"]
 
-    code, out, _ = run(src)
-    assert "Nothing new (2 row(s) already synced" in out
+
+def test_old_row_based_ledger_stops_the_run(sheet, run):
+    src = sheet([row()])
+    ledger(src).write_text('["3f9262e1dc9a9e7e"]')
+    code, _, err = run(src)
+    assert code == 1 and "older version that tracked rows" in err
     assert not output(src).exists()
-    upgraded = set(load(ledger(src)))
-    assert set(legacy) < upgraded and len(upgraded) == 4
 
-    # and now that the new fingerprints are saved, reformatting is safe too
-    rows[0]["date"] = "2026-12-02"
-    rows[1]["repeat"] = "Mondays and Wednesdays"
-    sheet(rows)
-    assert "Nothing new" in run(src)[1]
+
+@pytest.mark.parametrize("text", ["{oops", '{"sent": []}', '"x"'])
+def test_damaged_ledger_stops_the_run(sheet, run, text):
+    src = sheet([row()])
+    ledger(src).write_text(text)
+    code, _, _ = run(src)
+    assert code == 1 and not output(src).exists()
+
+
+# ---------------------------------------------------------------- the weekly window
+
+def week_sheet(sheet):
+    """Daily 07:30 from Tue 2026-12-01 to Thu 2026-12-31."""
+    return sheet([row(date="2026-12-01", repeat="daily", until="2026-12-31")])
+
+
+def dues(src):
+    return [i["due"][:10] for i in load(output(src))]
+
+
+def test_window_is_from_date_through_n_days_later(sheet, run):
+    src = week_sheet(sheet)
+    code, out, _ = run(src, "--from", "2026-12-07", "--days", "7")
+    assert dues(src) == [f"2026-12-{d:02d}" for d in range(7, 15)]
+    assert "Added 8 reminder(s) for 2026-12-07 to 2026-12-14" in out
+    assert "17 later" in out
+
+
+def test_default_window_is_seven_days(sheet, run):
+    src = week_sheet(sheet)
+    run(src, "--from", "2026-12-07")
+    assert dues(src)[-1] == "2026-12-14"
+
+
+def test_rerunning_the_same_week_adds_nothing(sheet, run):
+    src = week_sheet(sheet)
+    run(src, "--from", "2026-12-07")
+    import_and_delete(src)
+    code, out, _ = run(src, "--from", "2026-12-07")
+    assert "Nothing new to add" in out and "8 already added" in out
+    assert not output(src).exists()
+
+
+def test_overlapping_windows_add_only_new_days(sheet, run):
+    src = week_sheet(sheet)
+    run(src, "--from", "2026-12-07")
+    import_and_delete(src)
+    run(src, "--from", "2026-12-10")
+    assert dues(src) == [f"2026-12-{d:02d}" for d in range(15, 18)]
+
+
+def test_editing_a_row_affects_only_reminders_not_yet_added(sheet, run):
+    """Move a routine to a new time from Dec 10: only the not-yet-added days get the new time."""
+    src = week_sheet(sheet)
+    run(src, "--from", "2026-12-07")                       # adds Dec 7-14 at 07:30
+    import_and_delete(src)
+    sheet([row(date="2026-12-01", repeat="daily", until="2026-12-09"),
+           row(date="2026-12-10", time="08:15", repeat="daily", until="2026-12-31")])
+    run(src, "--from", "2026-12-10")
+    assert [i["due"] for i in load(output(src))][:2] == ["2026-12-10T08:15:00", "2026-12-11T08:15:00"]
+    assert len(load(output(src))) == 8                      # Dec 10-17 at 08:15; Dec 10-14 at 07:30 stay as added
+
+
+def test_default_window_skips_times_already_past(sheet, run, monkeypatch):
+    class FixedNow(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 7, 12, 0)
+    monkeypatch.setattr(m.dt, "datetime", FixedNow)
+    src = sheet([row(date="2026-12-01", time="07:30", repeat="daily", until="2026-12-31"),
+                 row(title="Evening", date="2026-12-07", time="19:00")])
+    code, out, _ = run(src, "--days", "7")
+    assert [i["due"] for i in load(output(src))][:2] == ["2026-12-07T19:00:00", "2026-12-08T07:30:00"]
+    assert "for 2026-12-07 to 2026-12-14" in out
+
+
+def test_days_all_with_from_has_no_end(sheet, run):
+    src = week_sheet(sheet)
+    run(src, "--from", "2026-12-25", "--days", "all")
+    assert dues(src) == [f"2026-12-{d:02d}" for d in range(25, 32)]
+
+
+def test_whole_sheet_is_validated_even_outside_the_window(sheet, run):
+    src = sheet([row(date="2026-12-07"), row(title="Next year", date="2027-02-30")])
+    code, _, err = run(src, "--from", "2026-12-07")
+    assert code == 1 and "row 3: can't read date" in err
+
+
+def test_ledger_forgets_reminders_long_past(sheet, run):
+    src = week_sheet(sheet)
+    run(src, "--from", "2026-12-01")
+    import_and_delete(src)
+    run(src, "--from", "2027-02-01", "--days", "all")      # nothing left in the sheet by then
+    assert load(ledger(src))["sent"] == {}
+
+
+@pytest.mark.parametrize("args, message", [
+    (["--days", "0"], "whole number of days"),
+    (["--days", "week"], "whole number of days"),
+    (["--from", "next monday"], "--from: can't read date"),
+])
+def test_bad_window_options(sheet, run, args, message):
+    src = sheet([row()])
+    code, _, err = run(src, *args)
+    assert code != 0 and message in err
 
 
 # ---------------------------------------------------------------- --run-shortcut
