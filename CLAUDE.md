@@ -7,6 +7,7 @@ The GitHub repo (nickhart/reminders) is public: keep family details out of READM
 ## Layout
 - `reminders_prep.py`: Python 3, stdlib only (openpyxl optional for .xlsx). Reads CSV/XLSX, validates, expands recurrences, writes `reminders.json` plus a `.ledger.json`.
 - `shortcut/build_shortcut.py`: generates the "Add Reminders from JSON" Shortcut. Writes the readable `.plist` (source of truth for review) and the signed `.shortcut` (via `shortcuts sign --mode anyone`, needs iCloud). Never hand-edit the `.plist` or `.shortcut`; change the generator and rebuild.
+- `skills/reminders-csv/SKILL.md`: shareable Claude skill that plans a schedule and writes the CSV. Tests check its example CSV passes the real validator and its error table quotes real messages, so update it when the format, repeat values or error messages change. Never put real family data in it.
 - `tests/test_reminders_prep.py`: pytest suite (unit tests for parsing/repeats, end-to-end runs of `main()` in a temp dir).
 - `sample.csv`: example input and column reference.
 - `README.md`: user-facing docs: columns, CLI, sync behavior, the Shortcut recipe, development.

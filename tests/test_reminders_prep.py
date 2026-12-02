@@ -608,3 +608,34 @@ def test_run_shortcut_without_shortcuts_command(sheet, run, monkeypatch):
     code, _, err = run(src, "--run-shortcut")
     assert code == 1 and "needs macOS's `shortcuts` command" in err
     assert output(src).exists()
+
+
+# ---------------------------------------------------------------- skills/reminders-csv stays in step with the script
+
+SKILL = ROOT / "skills" / "reminders-csv" / "SKILL.md"
+
+
+def test_skill_example_csv_passes_the_real_validator(tmp_path, run):
+    text = SKILL.read_text(encoding="utf-8")
+    example = text.split("```csv\n", 1)[1].split("```", 1)[0]
+    src = tmp_path / "example.csv"
+    src.write_text(example, encoding="utf-8")
+    code, out, err = run(src, "--dry-run")
+    assert code == 0, err
+    assert "1 inactive" in out
+    assert "Library books due !" in out              # flagged one-off
+    assert "2027-02-15" not in out                   # nothing during the mid-February break
+
+
+def test_skill_error_table_quotes_real_messages():
+    source = (ROOT / "reminders_prep.py").read_text(encoding="utf-8").replace(
+        "{MAX_OCCURRENCES}", str(m.MAX_OCCURRENCES))
+    table = SKILL.read_text(encoding="utf-8").split("## Errors from `--dry-run`", 1)[1]
+    messages = [line.split("|")[1].strip().strip("`").strip() for line in table.splitlines()
+                if line.startswith("| `")]
+    assert len(messages) >= 9
+    for msg in messages:
+        for piece in msg.removeprefix("row N: ").split("…"):
+            piece = piece.strip().strip("'").strip()
+            if len(piece) > 3:
+                assert piece in source, f"SKILL.md quotes {piece!r}, which reminders_prep.py no longer says"

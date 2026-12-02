@@ -113,6 +113,22 @@ required. [`sample.csv`](sample.csv) is a working example.
 Day names can be written out or abbreviated (`mon`, `tues`, `weds`, `thurs`…). Anything else is an error. A single
 row can produce at most 400 reminders.
 
+### Build the CSV with Claude
+
+[`skills/reminders-csv`](skills/reminders-csv/SKILL.md) is a Claude skill that plans a schedule with you and
+writes it in this format: it asks about term dates, breaks and routines, splits repeats around holidays, keeps
+alerts sparse, and validates the result with `--dry-run`. It contains no personal data, and tells Claude to keep
+yours out of any repository.
+
+- **Claude Code:** copy or symlink the folder into `~/.claude/skills/`:
+  ```bash
+  ln -s "$PWD/skills/reminders-csv" ~/.claude/skills/reminders-csv
+  ```
+- **Claude apps:** zip the `reminders-csv` folder and upload it in Claude's skills settings.
+
+Keep the CSV it makes outside this repository (for example in iCloud Drive), so your schedule never gets
+committed.
+
 ## Usage
 
 ```text
@@ -259,6 +275,7 @@ tests on 3.9 and the latest Python.
 ```text
 reminders_prep.py         the tool: read, validate, expand repeats, write JSON and ledger, run the Shortcut
 shortcut/                 the "Add Reminders from JSON" Shortcut: generator, readable .plist, signed .shortcut
+skills/reminders-csv/     Claude skill for planning a schedule and writing the CSV
 sample.csv                example spreadsheet
 tests/                    pytest suite
 pyproject.toml, uv.lock   project metadata and pinned dev dependencies
