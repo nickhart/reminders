@@ -23,6 +23,7 @@ Usage:
   python3 reminders_prep.py reminders.csv --dry-run        # preview, write nothing
   python3 reminders_prep.py reminders.xlsx --all           # ignore the ledger, emit everything
   python3 reminders_prep.py reminders.xlsx -o ~/Library/Mobile\\ Documents/com~apple~CloudDocs/Reminders/reminders.json
+  python3 reminders_prep.py reminders.xlsx --run-shortcut  # write, then import with the Shortcut (macOS)
 
 xlsx support needs:  pip3 install openpyxl   (CSV needs nothing)
 """
@@ -32,7 +33,10 @@ import datetime as dt
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 MAX_OCCURRENCES = 400
@@ -49,6 +53,7 @@ FALSY = {"n", "no", "false", "0", "off", "skip"}
 TRUTHY = {"y", "yes", "true", "1", "on", "x"}
 PRIORITIES = {"": "None", "none": "None", "low": "Low", "medium": "Medium", "med": "Medium", "high": "High"}
 SCHEMA_KEYS = ["list", "title", "due", "notes", "priority", "flagged", "url"]
+SHORTCUT_NAME = "Add Reminders from JSON"
 
 
 class RowError(Exception):
@@ -334,6 +339,8 @@ def main():
     ap.add_argument("--default-time", default="08:00")
     ap.add_argument("--all", action="store_true", help="ignore the ledger and emit every active row")
     ap.add_argument("--dry-run", action="store_true", help="print a preview; write nothing")
+    ap.add_argument("--run-shortcut", nargs="?", const=SHORTCUT_NAME, metavar="NAME",
+                    help=f"after writing, import the JSON with the Shortcut (default {SHORTCUT_NAME!r}) and delete it")
     args = ap.parse_args()
     args.output = args.output or str(args.input.with_name("reminders.json"))
 
@@ -369,12 +376,37 @@ def main():
         old = set(json.loads(ledger_path.read_text())) if ledger_path.exists() else set()
         if not new_ledger <= old:
             write_atomic(ledger_path, json.dumps(sorted(old | new_ledger)) + "\n")
+    else:
+        # JSON before ledger: if the ledger write fails, rows are re-emitted next run (and de-duplicated
+        # against the pending file) instead of being marked synced without ever reaching the Shortcut.
+        write_atomic(out_path, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
+        write_atomic(ledger_path, json.dumps(sorted(new_ledger)) + "\n")
+        print(f"Added {added} reminder(s) to {args.output} ({done} row(s) already synced, {off} inactive{waiting}).")
+
+    if args.run_shortcut:
+        run_shortcut(args.run_shortcut, out_path)
+
+
+def run_shortcut(name: str, json_path: Path):
+    """Import the pending JSON with the Shortcut, then delete it. Leaves it in place if the Shortcut fails."""
+    if not json_path.exists():
+        print(f"No {json_path.name} waiting; nothing to import.")
         return
-    # JSON before ledger: if the ledger write fails, rows are re-emitted next run (and de-duplicated
-    # against the pending file) instead of being marked synced without ever reaching the Shortcut.
-    write_atomic(out_path, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
-    write_atomic(ledger_path, json.dumps(sorted(new_ledger)) + "\n")
-    print(f"Added {added} reminder(s) to {args.output} ({done} row(s) already synced, {off} inactive{waiting}).")
+    if shutil.which("shortcuts") is None:
+        sys.exit("--run-shortcut needs macOS's `shortcuts` command; run the Shortcut by hand instead.")
+    count = len(load_pending(json_path))
+    with tempfile.TemporaryDirectory() as tmp:
+        # `shortcuts run` hands a .json input to the Shortcut as already-parsed data, which the Shortcut
+        # can't read as a file. Pass a .txt copy so it arrives as plain text, like a file picked in the app.
+        copy = Path(tmp) / "reminders.txt"
+        shutil.copyfile(json_path, copy)
+        r = subprocess.run(["shortcuts", "run", name, "--input-path", str(copy)], capture_output=True, text=True)
+    if r.returncode != 0:
+        detail = (r.stderr or r.stdout).strip()
+        sys.exit(f"The {name!r} Shortcut failed ({detail or r.returncode}); {json_path.name} left in place. "
+                 "Fix the problem and re-run with --run-shortcut.")
+    json_path.unlink()
+    print(f"Imported {count} reminder(s) with the {name!r} Shortcut and removed {json_path.name}.")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ import csv
 import datetime as dt
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -523,3 +524,87 @@ def test_old_format_ledger_is_recognised_and_upgraded(sheet, run):
     rows[1]["repeat"] = "Mondays and Wednesdays"
     sheet(rows)
     assert "Nothing new" in run(src)[1]
+
+
+# ---------------------------------------------------------------- --run-shortcut
+
+@pytest.fixture
+def fake_shortcuts(monkeypatch):
+    """Stand-in for macOS's `shortcuts` command. Records each call and what the Shortcut was given."""
+    calls = []
+    state = {"returncode": 0, "stderr": ""}
+
+    def fake_run(cmd, capture_output, text):
+        input_path = Path(cmd[cmd.index("--input-path") + 1])
+        calls.append({"cmd": cmd, "suffix": input_path.suffix, "items": json.loads(input_path.read_text())})
+        return subprocess.CompletedProcess(cmd, state["returncode"], "", state["stderr"])
+
+    monkeypatch.setattr(m.shutil, "which", lambda name: "/usr/bin/shortcuts")
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    state["calls"] = calls
+    return state
+
+
+def test_run_shortcut_imports_then_removes_json(sheet, run, fake_shortcuts):
+    src = sheet([row(), row(title="Second", date="2026-12-03")])
+    code, out, _ = run(src, "--run-shortcut")
+    assert code == 0
+    [call] = fake_shortcuts["calls"]
+    assert call["cmd"][:3] == ["shortcuts", "run", "Add Reminders from JSON"]
+    assert call["suffix"] == ".txt"  # a .json input would reach the Shortcut as parsed data, not a file
+    assert [i["title"] for i in call["items"]] == ["Brush teeth", "Second"]
+    assert "Imported 2 reminder(s)" in out
+    assert not output(src).exists()
+    assert ledger(src).exists()
+
+
+def test_run_shortcut_with_custom_name(sheet, run, fake_shortcuts):
+    src = sheet([row()])
+    run(src, "--run-shortcut", "My Importer")
+    assert fake_shortcuts["calls"][0]["cmd"][2] == "My Importer"
+
+
+def test_run_shortcut_failure_keeps_json(sheet, run, fake_shortcuts):
+    fake_shortcuts["returncode"], fake_shortcuts["stderr"] = 1, "Error: There was a problem running the shortcut"
+    src = sheet([row()])
+    code, _, err = run(src, "--run-shortcut")
+    assert code == 1
+    assert "There was a problem running the shortcut" in err and "left in place" in err
+    assert len(load(output(src))) == 1
+
+
+def test_run_shortcut_imports_pending_even_when_nothing_new(sheet, run, fake_shortcuts):
+    src = sheet([row()])
+    run(src)                      # written, but the Shortcut never ran
+    code, out, _ = run(src, "--run-shortcut")
+    assert "Nothing new" in out and "Imported 1 reminder(s)" in out
+    assert len(fake_shortcuts["calls"]) == 1
+    assert not output(src).exists()
+
+
+def test_run_shortcut_with_nothing_to_import(sheet, run, fake_shortcuts):
+    src = sheet([row()])
+    run(src, "--run-shortcut")
+    code, out, _ = run(src, "--run-shortcut")
+    assert code == 0 and "nothing to import" in out
+    assert len(fake_shortcuts["calls"]) == 1
+
+
+def test_dry_run_never_runs_the_shortcut(sheet, run, fake_shortcuts):
+    src = sheet([row()])
+    run(src, "--dry-run", "--run-shortcut")
+    assert fake_shortcuts["calls"] == []
+
+
+def test_bad_row_never_runs_the_shortcut(sheet, run, fake_shortcuts):
+    src = sheet([row(date="nope")])
+    code, _, _ = run(src, "--run-shortcut")
+    assert code == 1 and fake_shortcuts["calls"] == []
+
+
+def test_run_shortcut_without_shortcuts_command(sheet, run, monkeypatch):
+    monkeypatch.setattr(m.shutil, "which", lambda name: None)
+    src = sheet([row()])
+    code, _, err = run(src, "--run-shortcut")
+    assert code == 1 and "needs macOS's `shortcuts` command" in err
+    assert output(src).exists()
