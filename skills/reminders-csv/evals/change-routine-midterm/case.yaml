@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: change-routine-midterm
+expected_outcome: |
+  The Tuesday/Thursday 16:30 piano reminders stop before 2027-02-22 and new Monday/Wednesday 17:00 piano reminders run from 2027-02-22 to 2027-04-01 (editing or ending the old row is fine, since the tool only adds reminders not yet added), the other rows are unchanged, the result passes --dry-run, and the response tells the user to delete by hand any Tuesday/Thursday piano reminders already added for 2027-02-22 or later.
+context:
+  scaffold_script: place-files.sh

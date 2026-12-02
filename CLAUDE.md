@@ -27,7 +27,9 @@ The GitHub repo (nickhart/reminders) is public: keep family details out of READM
 ## Rules
 - A bad row must stop the run and write nothing (row-numbered errors).
 - Never overwrite pending `reminders.json` with an empty result.
-- An existing `reminders.json` is pending (the Shortcut deletes it after import): merge new items into it, never replace it, since its rows are already in the ledger.
+- An existing `reminders.json` is pending (the Shortcut deletes it after import): merge new items into it, never replace it, since its reminders are already in the ledger.
+- Each run adds only reminders due in a window (`--days`, default 7; `--from` moves the start). The ledger (`reminders.ledger.json`, format `{"version": 3, "sent": {key: due}}`) records each reminder sent, keyed by list + title + due (`reminder_key`), so nothing is ever added twice. Notes/priority/flag/url are not part of the key on purpose. The tool never edits or removes reminders; the user does that by hand.
+- Tests must not depend on today's date: the `run` fixture adds `--days all` unless a test pins `--from`.
 - Keep the JSON schema stable: `list, title, due (ISO 8601), notes, priority (None/Low/Medium/High), flagged (bool), url`. The Shortcut depends on it.
 - Recurrences are expanded in the tool, not left to the Shortcut.
 - Shortcut gotchas found the hard way on macOS 26 (keep them in mind before changing the Shortcut):
@@ -43,6 +45,7 @@ The GitHub repo (nickhart/reminders) is public: keep family details out of READM
 ## Open items
 1. Verify alerts reach another person's devices through a shared list (own-account flow verified on macOS 26).
 2. End users: support drag-and-drop (Dock / Finder Quick Action) or a default file location instead of the file picker.
-3. Optional: a `--watch` mode or launchd job that re-runs the prep when the spreadsheet changes.
-4. Optional: skip school holidays (a `skip_dates` file) when expanding weekday repeats.
-5. Optional: Swift/EventKit writer to create reminders directly and skip the Shortcut.
+3. Optional: a launchd job that runs the prep (with `--run-shortcut`) daily or weekly.
+4. Optional: a duplicate check inside the Shortcut (Find Reminders by title + due) so two Macs with separate ledgers can't double-add.
+5. Optional: skip school holidays (a `skip_dates` file) when expanding weekday repeats.
+6. Optional: Swift/EventKit writer to create reminders directly and skip the Shortcut.

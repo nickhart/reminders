@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: bell-schedule
+expected_outcome: |
+  A reminders.csv that passes --dry-run and gives exactly one Go to lunch and one Pack up reminder on every school day: lunch at 13:15 Mon/Tue/Thu, 12:14 Wed, 13:04 Fri and 12:22 on the two early-release Fridays; pack up at 15:35 Mon/Tue/Thu/Fri, 14:20 Wed and 14:35 on the early-release Fridays (so the regular Friday rows are split around those dates), all in the Leo list, with its assumptions stated.
