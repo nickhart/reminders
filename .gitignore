@@ -5,3 +5,5 @@ __pycache__/
 reminders.json
 *.ledger.json
 *.tmp
+.venv/
+.pytest_cache/

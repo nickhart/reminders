@@ -1,0 +1,26 @@
+[project]
+name = "reminders-prep"
+version = "0.1.0"
+description = "Spreadsheet -> JSON for an Apple Shortcut that adds Reminders"
+readme = "README.md"
+license = "MIT"
+# macOS ships Python 3.9 at /usr/bin/python3, so the script must keep running there.
+requires-python = ">=3.9"
+dependencies = []  # the script itself is stdlib only
+
+[project.optional-dependencies]
+xlsx = ["openpyxl>=3.1"]  # only needed to read .xlsx; CSV needs nothing
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "openpyxl>=3.1",  # so the .xlsx tests run
+]
+
+[tool.uv]
+package = false  # a script, not an installable package
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"

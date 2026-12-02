@@ -107,7 +107,7 @@ def parse_time(v, default: dt.time) -> dt.time:
         return default
     for fmt in ("%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M%p", "%I %p", "%I%p"):
         try:
-            return dt.datetime.strptime(t.upper(), fmt).time()
+            return dt.datetime.strptime(t.upper(), fmt).time().replace(second=0)  # like Excel times above
         except ValueError:
             pass
     raise RowError(f"can't read time {t!r} (use 07:30 or 7:30 AM)")
