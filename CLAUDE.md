@@ -6,6 +6,7 @@ The GitHub repo (nickhart/reminders) is public: keep family details out of READM
 
 ## Layout
 - `reminders_prep.py`: Python 3, stdlib only (openpyxl optional for .xlsx). Reads CSV/XLSX, validates, expands recurrences, writes `reminders.json` plus a `.ledger.json`.
+- `shortcut/build_shortcut.py`: generates the "Add Reminders from JSON" Shortcut. Writes the readable `.plist` (source of truth for review) and the signed `.shortcut` (via `shortcuts sign --mode anyone`, needs iCloud). Never hand-edit the `.plist` or `.shortcut`; change the generator and rebuild.
 - `tests/test_reminders_prep.py`: pytest suite (unit tests for parsing/repeats, end-to-end runs of `main()` in a temp dir).
 - `sample.csv`: example input and column reference.
 - `README.md`: user-facing docs: columns, CLI, sync behavior, the Shortcut recipe, development.
@@ -16,6 +17,7 @@ The GitHub repo (nickhart/reminders) is public: keep family details out of READM
 - `uv sync`: create/update `.venv` from the lockfile.
 - `uv run pytest`: run the tests.
 - `uv run python reminders_prep.py sample.csv --dry-run`: try the tool.
+- `python3 shortcut/build_shortcut.py`: rebuild and re-sign the Shortcut.
 
 ## Workflow
 - Never commit to `main` (it has branch protection). Work on a branch, push it, and open a PR.
@@ -27,10 +29,19 @@ The GitHub repo (nickhart/reminders) is public: keep family details out of READM
 - An existing `reminders.json` is pending (the Shortcut deletes it after import): merge new items into it, never replace it, since its rows are already in the ledger.
 - Keep the JSON schema stable: `list, title, due (ISO 8601), notes, priority (None/Low/Medium/High), flagged (bool), url`. The Shortcut depends on it.
 - Recurrences are expanded in the tool, not left to the Shortcut.
+- Shortcut gotchas found the hard way on macOS 26 (keep them in mind before changing the Shortcut):
+  - `shortcuts run X --input-path file.json` hands the Shortcut parsed data, not a file, and it crashes. `--run-shortcut` passes a `.txt` copy.
+  - A top-level JSON list read with Get Dictionary from Input becomes ONE item; Get Dictionary Value on it crashes (`NSArray objectForKey:`). The Shortcut wraps the text as `{"items": ...}` first.
+  - Shortcut Input can't go straight into a Text action; read it with Get Text from Input first.
+  - The Add New Reminder alert time (`WFAlertCustomTime`) must be a text token, not a bare variable.
+  - A folder for Get File only works if Shortcuts creates the link itself (e.g. an import question); hand-written ones fail with "file doesn't exist".
+  - Importing a new version with "Replace" adds a numbered copy; delete the old Shortcut first.
+  - Crashes show only as "There was a problem running the shortcut"; the real error is in `/usr/bin/log show --predicate 'process == "BackgroundShortcutRunner"'` (`log` alone is a zsh builtin).
 - The script must run on Python 3.9 (macOS's `/usr/bin/python3`) and stay stdlib only apart from optional openpyxl.
 
 ## Open items
-1. Verify the Shortcut on a real Mac (list lookup, alerts on the iPad/Watch).
-2. Optional: a `--watch` mode or launchd job that re-runs the prep when the spreadsheet changes.
-3. Optional: skip school holidays (a `skip_dates` file) when expanding weekday repeats.
-4. Optional: Swift/EventKit writer to create reminders directly and skip the Shortcut.
+1. Verify alerts reach another person's devices through a shared list (own-account flow verified on macOS 26).
+2. End users: support drag-and-drop (Dock / Finder Quick Action) or a default file location instead of the file picker.
+3. Optional: a `--watch` mode or launchd job that re-runs the prep when the spreadsheet changes.
+4. Optional: skip school holidays (a `skip_dates` file) when expanding weekday repeats.
+5. Optional: Swift/EventKit writer to create reminders directly and skip the Shortcut.
