@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: fix-dry-run-errors
+expected_outcome: |
+  A fixed reminders.csv that passes reminders_prep.py --dry-run and still contains all six original reminders, with each error fixed sensibly (date 2027-01-31, a valid day list for Mon-Sat, an until date of 2027-03-26 for the weekly row, 07:30, priority high), and an explanation of each fix including any guess it had to make.
+context:
+  scaffold_script: place-files.sh

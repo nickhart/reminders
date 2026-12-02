@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: school-term-with-break
+expected_outcome: |
+  A reminders.csv that passes reminders_prep.py --dry-run, splits the bag and piano repeats around the 2027-02-15 break week, keeps Saturday soccer going through it, marks the science fair due date as important, uses canonical YYYY-MM-DD dates and 24-hour times, and states its assumptions.

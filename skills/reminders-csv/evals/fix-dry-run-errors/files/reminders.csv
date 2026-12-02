@@ -1,0 +1,7 @@
+active,list,title,date,time,repeat,until,notes,priority,flagged,url
+yes,Leo,Brush teeth,2027-01-11,19:45,daily,2027-03-26,,,,
+yes,Leo,Dentist appointment,31/01/2027,15:00,,,Bring insurance card,,,
+yes,Leo,Feed the cat,2027-01-11,07:00,Mon-Fri-Sat,2027-03-26,,low,,
+yes,Leo,Spelling test practice,2027-01-12,18:00,weekly,,,,,
+yes,Leo,Walk to school,2027-01-11,7.30am,weekdays,2027-03-26,,,,
+yes,Leo,Field trip permission slip,2027-01-20,08:00,,,,urgent,yes,

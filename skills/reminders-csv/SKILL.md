@@ -10,6 +10,10 @@ https://github.com/nickhart/reminders) turns into Apple Reminders. Each row is o
 series; the script validates every row, expands repeats into individual dated reminders, and a Shortcut adds them
 to a Reminders list that syncs to the person's devices.
 
+The script adds **one week at a time**: each run adds only the reminders due in the next 7 days, and remembers
+every reminder it has added, so it never adds the same one twice. The CSV can therefore describe a whole term or
+year, and the person runs the script daily or weekly.
+
 The script is strict on purpose: **one bad row rejects the whole file**, with a row-numbered error. So the job is
 to get the format exactly right, and to design a schedule that is pleasant to live with, not just valid.
 
@@ -38,8 +42,10 @@ A schedule says a lot about a family: names, school, routines, when the house is
    ```
    Otherwise ask the person to run it and paste back the output. `--dry-run` writes nothing; it either lists every
    reminder that would be added or prints row-numbered errors (see the table at the end).
-5. **Iterate** until the dry run is clean and the person is happy with the listed reminders, then they run it
-   without `--dry-run` (add `--run-shortcut` on macOS to import straight into Reminders).
+   A plain `--dry-run` shows only the next 7 days. To check a particular week add `--from YYYY-MM-DD`, and to
+   see every date in the sheet add `--days all`. Every run validates the whole sheet either way.
+5. **Iterate** until the dry run is clean and the person is happy with the listed reminders. Then they run it
+   without `--dry-run` (add `--run-shortcut` on macOS to import straight into Reminders), and again each week.
 
 ## Format
 
@@ -91,6 +97,13 @@ Anything else is an error: the script never guesses at a typo.
 
 ## Designing a good schedule
 
+- **Different times on different days need separate rows.** A row has one time, so if something happens at 08:40
+  on Monday, Tuesday and Thursday but 08:30 on Wednesday, write one row with `mon,tue,thu` and another with `wed`.
+  School bell schedules often work like this (a short day on Wednesday, a different Friday). Group the days that
+  share a time and give each group its own row, all with the same title.
+- **Special one-day schedules** (early release, exam days, a late start) need two steps: split the regular rows
+  around that date, the same way as for a holiday, then add one-off rows with that day's times. Otherwise the
+  regular reminder still fires at its usual time that day as well.
 - **Repeats don't skip holidays.** Split a series around each break: one row ending the last school day before it,
   another starting the first school day after, both with the same title. This is the most common mistake.
 - **Alert sparingly.** A watch that buzzes ten times a day gets ignored. Prefer one well-timed reminder per routine,
@@ -99,18 +112,18 @@ Anything else is an error: the script never guesses at a typo.
 - **No duplicates.** The same title, date and time twice creates two identical reminders.
 - **Use `active=no`** for rows that are paused or seasonal instead of deleting them, so they're easy to bring back.
 
-## Editing a sheet that has already been used
+## Changing the schedule later
 
-The script keeps a ledger (`reminders.ledger.json`, next to its output) of rows it has already sent, and only
-sends new or changed rows. Reminders it already added are **not** updated or removed by later runs. So:
+The script only ever **adds** reminders; it never changes or removes one it has already added. That makes edits
+simple:
 
-- **Reformatting is safe.** Changing `12/3/2026` to `2026-12-03` or `7:30 AM` to `07:30` doesn't re-send anything.
-- **Changing a sent row adds a new version** and leaves the old reminders in place. Changing a repeating row
-  re-sends all of its dates.
-- **To change a routine part-way through,** leave the old row exactly as it is, delete its future reminders in the
-  Reminders app, and add a new row starting from the change date.
-- **To stop something,** set `active=no` (so it isn't sent again) and delete its reminders in the Reminders app.
-- **To start over,** clear the list in Reminders and run the script with `--all`.
+- **Edit the sheet freely.** Changes apply to every reminder not added yet. To change a routine from a date, end
+  the old row the day before and start a new row on that date.
+- **Fix already-added reminders by hand** in the Reminders app: with a weekly window, that's at most a week's worth.
+- **The same reminder is never added twice.** A reminder is identified by its list, title and due time, so
+  reformatting a cell or changing notes, priority, flag or link adds nothing new; changing the title, date, time or
+  list makes a new reminder (and the old one, if already added, stays until deleted by hand).
+- **To pause something,** set `active=no`.
 
 ## Example
 
@@ -141,5 +154,6 @@ no,Kids,Swim lessons,2027-04-06,17:00,tue,2027-06-01,Starts next term,,,
 | `row N: missing title` | Add a title. |
 | `row N: unknown priority '…'` | Use blank, `low`, `medium` or `high`. |
 | `Can't read pending …` | The output JSON beside the CSV is damaged; fix or delete it. |
+| `… is from an older version that tracked rows, not reminders …` | Delete the old `reminders.ledger.json`, then check Reminders for duplicates after the next run. |
 
 Row numbers count the header as row 1, so `row 2` is the first reminder row.
