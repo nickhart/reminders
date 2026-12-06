@@ -27,6 +27,7 @@ a glance. A spreadsheet is easy to review, share and change; this tool turns it 
   `mon,wed,fri` and `mon-fri` become individual dated reminders, so nothing depends on the Shortcut's repeat support.
 - **Only sends what's new.** A ledger remembers what was already sent. Reformatting a cell (`12/10/2026` →
   `2026-12-10`, `7:30 AM` → `07:30`) doesn't count as a change; editing a value does.
+- **One command on macOS.** `--run-shortcut` writes the JSON and imports it with the bundled, signed Shortcut.
 - **Safe to re-run.** Running twice before the Shortcut imports adds to the pending file instead of replacing it.
 - **Strict validation.** Any bad row stops the run with a row-numbered error and writes nothing. Typos are errors,
   never guesses.
@@ -56,7 +57,12 @@ python3 reminders_prep.py sample.csv --dry-run
 23 reminder(s) would be added (0 row(s) already synced, 1 inactive).
 ```
 
-Drop `--dry-run` to write `reminders.json`, then run the Shortcut (see [Setting up the Shortcut](#setting-up-the-shortcut)).
+Drop `--dry-run` to write `reminders.json`. Once the Shortcut is installed (see
+[Setting up the Shortcut](#setting-up-the-shortcut)), add `--run-shortcut` to write and import in one step:
+
+```bash
+python3 reminders_prep.py sample.csv --run-shortcut
+```
 
 To read `.xlsx` files you need openpyxl. Either run the tool through uv, which installs it into the project's own
 environment (see [Development](#development)):
@@ -111,6 +117,7 @@ row can produce at most 400 reminders.
 
 ```text
 python3 reminders_prep.py INPUT [-o OUTPUT] [--default-list NAME] [--default-time TIME] [--all] [--dry-run]
+                          [--run-shortcut [NAME]]
 ```
 
 | Option                 | Default                       | Description                                         |
@@ -121,8 +128,10 @@ python3 reminders_prep.py INPUT [-o OUTPUT] [--default-list NAME] [--default-tim
 | `--default-time`       | `08:00`                       | Time for rows with a blank `time`.                  |
 | `--all`                |                               | Ignore the ledger and send every active row again.  |
 | `--dry-run`            |                               | Print what would be added; write nothing.           |
+| `--run-shortcut [NAME]`| `Add Reminders from JSON`     | After writing, import the JSON with the Shortcut, then delete it. macOS only. |
 
-The exit status is `0` on success and `1` if any row has an error.
+The exit status is `0` on success and `1` if any row has an error or the Shortcut fails. If the Shortcut fails,
+`reminders.json` is left in place; fix the problem and run again with `--run-shortcut` to import it.
 
 A typical setup keeps the spreadsheet and the JSON in iCloud Drive so any Mac in the family can run the Shortcut:
 
@@ -134,7 +143,8 @@ python3 reminders_prep.py ~/Library/Mobile\ Documents/com~apple~CloudDocs/Remind
 
 `reminders_prep.py` writes two files next to each other:
 
-- **`reminders.json`** holds the reminders waiting to be imported. The Shortcut adds them, then deletes the file.
+- **`reminders.json`** holds the reminders waiting to be imported. Once they're imported the file is deleted (by
+  `--run-shortcut`, or by the Shortcut itself when you run it from the Shortcuts app).
   If the file is still there on the next run, new reminders are added to it instead of replacing it, and exact
   duplicates are dropped.
 - **`reminders.ledger.json`** records a fingerprint of every row already sent. Rows whose fingerprint is in the ledger
@@ -168,35 +178,58 @@ Things the tool does **not** do:
 
 ## Setting up the Shortcut
 
-### One-time setup
+The repo ships a ready-made, signed Shortcut:
+[`shortcut/Add Reminders from JSON.shortcut`](shortcut/Add%20Reminders%20from%20JSON.shortcut). It has been tested
+end to end on macOS 26: reminders land in the right list with their due time, priority, flag, notes and link, and the
+alert fires at the due time.
 
-1. In Reminders on your Mac, create a list (for example "Sam") and share it with the Apple Account of the person it's
-   for (right-click the list → **Share List**). Accept the invitation on their device.
-2. Add one test reminder with a time and check that the alert arrives on their iPad, iPhone or Watch.
-3. Put the spreadsheet somewhere every Mac that will run the Shortcut can see, such as iCloud Drive → `Reminders/`.
+### Install
 
-### Building "Add Reminders from JSON"
+1. In Reminders, create each list your spreadsheet names (for example "Sam"). The Shortcut adds to existing lists
+   by exact name; it doesn't create them. To have reminders show up on someone else's devices, share the list with
+   their Apple Account (**File → Share List**) and accept the invitation on their device.
+2. Double-click `shortcut/Add Reminders from JSON.shortcut` and click **Add Shortcut**.
 
-1. **Get File**: `iCloud Drive/Reminders/reminders.json`. Turn off "Error if not found" if you like.
-2. **Get Dictionary from Input**, with the file as input.
-3. **Repeat with Each** item in the result:
-   1. **Get Dictionary Value** for `title`, `due`, `notes`, `priority`, `flagged`, `url` and `list`, naming each result.
-   2. **Get Date from Input** on `due`.
-   3. **Find Reminder Lists** where Name is the `list` value.
-   4. **Add New Reminder** with the title, the found list, the date as Due Date and Alert, and the notes, priority,
-      flag and URL. Use **Show More** to reveal Alert, Priority and Flagged.
-4. **Delete Files**: the `reminders.json` from step 1. Turn off "Confirm Before Deleting".
-   **Don't skip this step.** The tool treats an existing `reminders.json` as "not imported yet", so without it every
-   run of the Shortcut adds everything again.
-5. Optional: **Show Notification** "Added N reminders".
+To update it later, **delete the old one first**, then add the new file. Choosing "Replace" on import adds a
+numbered copy ("Add Reminders from JSON 2") instead of replacing it.
 
-To use it from another Mac, share the Shortcut with an iCloud link.
+### Run
+
+From the command line (recommended):
+
+```bash
+python3 reminders_prep.py ~/path/to/reminders.xlsx --run-shortcut
+```
+
+From the Shortcuts app: run **Add Reminders from JSON** and pick `reminders.json` when it asks. The Shortcut deletes
+the file after importing it, so the next prep run starts a new batch.
+
+Calling the Shortcut yourself with `shortcuts run` works too, but pass a **`.txt` copy** of the file: given a `.json`
+input path, `shortcuts run` hands the Shortcut already-parsed data instead of a file, and it fails.
+`--run-shortcut` does this for you.
+
+### What it does
+
+1. Takes the JSON file as its input (or asks for one when it has none).
+2. Reads it as text, wraps it as `{"items": …}` and reads that as a dictionary. (A top-level JSON list read directly
+   becomes a single item, which makes **Get Dictionary Value** crash.)
+3. For each item: **Get Dictionary Value** for each key, **Get Dates from Input** on `due`, then **Add New Reminder**
+   to the list named by `list`, alerting at the due time, with notes, priority, flag and URL.
+4. **Delete Files** on the input, then **Show Notification** "Added N reminder(s)".
+
+### Building it from source
+
+The Shortcut is generated by [`shortcut/build_shortcut.py`](shortcut/build_shortcut.py), which writes the readable
+`Add Reminders from JSON.plist` (review and diff this) and signs it into the `.shortcut` file with
+`shortcuts sign --mode anyone`. Signing sends the Shortcut to Apple, so it needs a Mac signed in to iCloud.
+
+```bash
+python3 shortcut/build_shortcut.py
+```
 
 > [!NOTE]
-> This recipe hasn't been checked against every macOS release, and the Shortcuts UI moves between versions. Two
-> things to confirm on your first run: whether **Add New Reminder** accepts the list from **Find Reminder Lists** (if
-> not, make one Shortcut per list and pick the list in the action), and whether time alerts fire on the other person's
-> devices for a shared list.
+> Not yet tested: alerts on someone else's devices through a **shared** list. The tests so far used the
+> installer's own account.
 
 ## Development
 
@@ -224,7 +257,8 @@ tests on 3.9 and the latest Python.
 ### Project layout
 
 ```text
-reminders_prep.py         the tool: read, validate, expand repeats, write JSON and ledger
+reminders_prep.py         the tool: read, validate, expand repeats, write JSON and ledger, run the Shortcut
+shortcut/                 the "Add Reminders from JSON" Shortcut: generator, readable .plist, signed .shortcut
 sample.csv                example spreadsheet
 tests/                    pytest suite
 pyproject.toml, uv.lock   project metadata and pinned dev dependencies
@@ -232,7 +266,10 @@ pyproject.toml, uv.lock   project metadata and pinned dev dependencies
 
 ## Roadmap
 
-- [ ] Confirm the Shortcut recipe on current macOS, including alerts on shared lists
+- [x] A ready-made Shortcut, tested on macOS 26, and `--run-shortcut` to import from the command line
+- [ ] Confirm alerts on other people's devices through a shared list
+- [ ] Easier for non-technical users: drag a file onto the Shortcut (Dock or Finder Quick Action), or a default
+      file location so it doesn't ask each time
 - [ ] Watch mode or a launchd job that re-runs when the spreadsheet changes
 - [ ] Skip school holidays from a `skip_dates` file when expanding repeats
 - [ ] A Swift/EventKit writer that creates reminders directly, without the Shortcut
